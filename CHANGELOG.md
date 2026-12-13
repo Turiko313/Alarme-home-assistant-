@@ -5,6 +5,12 @@ Toutes les modifications notables de ce projet seront documentées dans ce fichi
 Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.0.0/),
 et ce projet adhère au [Semantic Versioning](https://semver.org/lang/fr/).
 
+## [1.7.1] - 2026-12-13
+
+### Corrigé
+
+- Passage direct du mode Présence au mode Absence sur demande d’armement, sans désarmement ni nouveau délai de sortie. Le code d’armement reste exigé si cette option est activée.
+
 ## [1.7.0] - 2026-07-29
 
 ### Ajouté
