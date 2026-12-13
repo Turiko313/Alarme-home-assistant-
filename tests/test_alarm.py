@@ -43,6 +43,7 @@ from custom_components.alarme_personnalisee.const import (
     CONF_TRIGGER_TIME,
     CONF_VACATION_SENSORS,
     DOMAIN,
+    EVENT_ALARM_ARMED,
     EVENT_ALARM_TRIGGERED,
     EVENT_BADGE_DISARM,
     EVENT_BYPASSED_SENSORS_CHANGED,
@@ -107,6 +108,42 @@ async def _arm_away(hass: HomeAssistant, entity_id: str) -> None:
         {ATTR_ENTITY_ID: entity_id},
         blocking=True,
     )
+
+
+async def test_home_to_away(hass: HomeAssistant) -> None:
+    """Promote directly without a second exit delay or a reverse transition."""
+    entry, entity_id = await _setup_alarm(hass)
+    alarm = entry.runtime_data.alarm
+    assert alarm is not None
+    await alarm.async_alarm_arm_home()
+    _finish_arming(entry)
+    await hass.async_block_till_done()
+    events = async_capture_events(hass, EVENT_ALARM_ARMED)
+    with patch.object(alarm, "_write_state", wraps=alarm._write_state) as write:
+        await _arm_away(hass, entity_id)
+        await _arm_away(hass, entity_id)
+        await alarm.async_alarm_arm_home()
+        await hass.async_block_till_done()
+        write.assert_called_once()
+    assert hass.states.get(entity_id).state == AlarmControlPanelState.ARMED_AWAY
+    assert [event.data["state"] for event in events] == [
+        AlarmControlPanelState.ARMED_AWAY
+    ]
+
+
+async def test_home_to_away_requires_code(hass: HomeAssistant) -> None:
+    """Keep the original mode when an arming code is required but missing."""
+    entry, _ = await _setup_alarm(
+        hass, {CONF_REQUIRE_ARM_CODE: True, CONF_CODE: "1234"}
+    )
+    alarm = entry.runtime_data.alarm
+    assert alarm is not None
+    await alarm.async_alarm_arm_home("1234")
+    _finish_arming(entry)
+    await alarm.async_alarm_arm_away()
+    assert alarm.alarm_state == AlarmControlPanelState.ARMED_HOME
+    await alarm.async_alarm_arm_away("1234")
+    assert alarm.alarm_state == AlarmControlPanelState.ARMED_AWAY
 
 
 async def test_full_alarm_cycle(hass: HomeAssistant) -> None:

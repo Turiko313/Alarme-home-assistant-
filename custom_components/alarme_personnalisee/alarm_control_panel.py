@@ -859,7 +859,11 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
         """Arm the alarm in the requested mode."""
         if self.alarm_state == state:
             return
-        if self.alarm_state != AlarmControlPanelState.DISARMED:
+        promote_to_away = (
+            self.alarm_state == AlarmControlPanelState.ARMED_HOME
+            and state == AlarmControlPanelState.ARMED_AWAY
+        )
+        if self.alarm_state != AlarmControlPanelState.DISARMED and not promote_to_away:
             _LOGGER.warning("Cannot arm from state %s", self.alarm_state)
             return
         if (
@@ -872,6 +876,11 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
 
         self._cancel_timer()
         self._last_armed_state = state
+        if promote_to_away:
+            self._attr_alarm_state = state
+            self._set_bypassed_sensors(self._problematic_sensors_for_mode(state))
+            self._publish_armed()
+            return
         self._attr_alarm_state = AlarmControlPanelState.ARMING
         self._last_changed_at = dt_util.utcnow()
         self._set_bypassed_sensors(self._problematic_sensors_for_mode(state))
@@ -890,6 +899,11 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
         ):
             return
         self._attr_alarm_state = self._last_armed_state
+        self._publish_armed()
+
+    @callback
+    def _publish_armed(self) -> None:
+        """Publish the confirmed armed mode once."""
         self._last_changed_at = dt_util.utcnow()
         self._write_state()
         self.hass.bus.async_fire(
