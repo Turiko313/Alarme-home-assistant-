@@ -102,7 +102,7 @@ class LastTriggeredBySensor(AlarmBaseSensor):
     def _update_from_alarm(self) -> None:
         """Update from the alarm entity."""
         alarm = self._entry.runtime_data.alarm
-        self._attr_native_value = alarm.last_triggered_by_name if alarm else None
+        self._attr_native_value = alarm.last_incident_name if alarm else None
 
 
 class LastChangedAtSensor(AlarmBaseSensor):

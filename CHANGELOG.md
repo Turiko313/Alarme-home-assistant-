@@ -5,6 +5,19 @@ Toutes les modifications notables de ce projet seront documentées dans ce fichi
 Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.0.0/),
 et ce projet adhère au [Semantic Versioning](https://semver.org/lang/fr/).
 
+## [1.8.0] - 2026-12-14
+
+- L’armement en Présence accepte une demande d’Absence pendant le délai de sortie. L’échéance initiale et les contrôles d’autorisation sont conservés.
+- Au réarmement, les zones encore ouvertes ou indisponibles sont signalées jusqu’à leur retour à la normale. Un changement d’attribut seul ne relance plus le délai d’entrée.
+- Le dernier incident confirmé reste consultable après désarmement. Un journal de dix incidents conserve la date, la zone, le mode et la fin d’incident. Les interruptions sont signalées à la reprise.
+- La carte Lovelace affiche le compte à rebours et le journal. Une mise à jour sans rapport avec le panneau ne perturbe plus la saisie.
+
+### Mise à jour
+
+Installer depuis Marketplace et redémarrer Home Assistant à un moment adapté. Pour la carte fournie, utiliser la ressource `/alarme_personnalisee/alarme-personnalisee-card.js?v=1.8.0` et actualiser la page. Les incidents précédant cette version ne sont pas reconstitués.
+
+Les automatisations d’armement, les destinataires des notifications et les équipements physiques restent gérés dans chaque installation Home Assistant.
+
 ## [1.7.1] - 2026-12-13
 
 ### Corrigé

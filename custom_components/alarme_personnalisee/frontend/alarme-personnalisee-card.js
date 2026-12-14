@@ -30,6 +30,7 @@ class AlarmePersonnaliseeCard extends HTMLElement {
     if (!config.entity || !config.entity.startsWith("alarm_control_panel.")) {
       throw new Error("Une entité alarm_control_panel est obligatoire.");
     }
+    if (this._config?.entity !== config.entity) this._clearPin();
     this._config = {
       show_sensors: true,
       ...config,
@@ -38,8 +39,40 @@ class AlarmePersonnaliseeCard extends HTMLElement {
   }
 
   set hass(hass) {
+    const previous = this._hass;
     this._hass = hass;
+    const entity = hass.states[this._config?.entity];
+    if (entity && previous?.language === hass.language &&
+        previous?.states[this._config.entity] === entity &&
+        this._sensorGroups(entity).every(([, ids]) =>
+          ids.every((id) => previous.states[id] === hass.states[id]))) return;
     this._render();
+  }
+
+  connectedCallback() {
+    this._tick();
+  }
+
+  disconnectedCallback() {
+    clearTimeout(this._clock);
+    this._clearPin();
+  }
+
+  _clearPin() {
+    this._pin = "";
+    const input = this.shadowRoot.querySelector("#pin");
+    if (input) input.value = "";
+  }
+
+  _tick() {
+    clearTimeout(this._clock);
+    const el = this.shadowRoot.querySelector("time[data-end]");
+    if (!el || !this.isConnected) return;
+    const left = Math.ceil((Date.parse(el.dataset.end) - Date.now()) / 1000);
+    el.textContent = left > 0
+      ? [Math.floor(left / 60), left % 60].map((n) => String(n).padStart(2, "0")).join(":")
+      : "…";
+    if (left > 0) this._clock = setTimeout(() => this._tick(), 500);
   }
 
   getCardSize() {
@@ -200,12 +233,15 @@ class AlarmePersonnaliseeCard extends HTMLElement {
 
   _render() {
     if (!this.shadowRoot || !this._config || !this._hass) return;
-    const previousPin = this.shadowRoot.querySelector("#pin")?.value;
-    if (previousPin !== undefined) this._pin = previousPin;
+    const oldInput = this.shadowRoot.querySelector("#pin");
+    const focus = oldInput && this.shadowRoot.activeElement === oldInput;
+    const cursor = focus ? [oldInput.selectionStart, oldInput.selectionEnd] : null;
+    const expanded = !!this.shadowRoot.querySelector("details[open]");
 
     const text = this._translations();
     const entity = this._hass.states[this._config.entity];
     if (!entity) {
+      this._clearPin();
       this.shadowRoot.innerHTML = `
         <ha-card>
           <div class="missing">${text.unavailable}: ${this._escape(
@@ -231,6 +267,9 @@ class AlarmePersonnaliseeCard extends HTMLElement {
       this._hass.states[entity.attributes.triggered_by]?.attributes?.friendly_name ||
       entity.attributes.triggered_by;
     const codeConfigured = Boolean(entity.attributes.code_format);
+    if (!codeConfigured || ["unknown", "unavailable"].includes(state)) this._clearPin();
+    const history = Array.isArray(entity.attributes.incidents) ? entity.attributes.incidents : [];
+    const deadline = entity.attributes.transition_end;
     const stateClass = state === "triggered" ? "danger" : state;
 
     this.shadowRoot.innerHTML = `
@@ -431,6 +470,7 @@ class AlarmePersonnaliseeCard extends HTMLElement {
             <h2>${this._escape(name)}</h2>
             <div class="state ${this._escape(stateClass)}">
               ${this._escape(text[state] || state)}
+              ${deadline ? `<time data-end="${this._escape(deadline)}"></time>` : ""}
             </div>
           </div>
         </div>
@@ -486,9 +526,9 @@ class AlarmePersonnaliseeCard extends HTMLElement {
         ${
           codeConfigured
             ? `<div class="pin-row">
-                <input id="pin" type="password" inputmode="numeric"
+                <input id="pin" type="password" inputmode="${entity.attributes.code_format === "number" ? "numeric" : "text"}"
                   autocomplete="off" placeholder="${this._escape(text.code)}"
-                  value="${this._escape(this._pin)}">
+                  >
               </div>`
             : ""
         }
@@ -499,7 +539,7 @@ class AlarmePersonnaliseeCard extends HTMLElement {
             <span>${text.triggers}</span>
           </div>
           <div class="stat">
-            <strong>${this._escape(triggeredBy || "—")}</strong>
+            <strong>${this._escape(history[0]?.name || triggeredBy || "—")}</strong>
             <span>${text.lastSensor}</span>
           </div>
           <div class="stat">
@@ -510,6 +550,10 @@ class AlarmePersonnaliseeCard extends HTMLElement {
           </div>
         </div>
 
+        ${history.length ? `<details style="margin-top:16px" ${expanded ? "open" : ""}>
+            <summary style="cursor:pointer">${this._hass.language?.startsWith("fr") ? "Derniers incidents" : "Recent incidents"}</summary>
+            ${history.map((i) => `<p>${this._escape(this._formatDate(i.at))} · ${this._escape(i.name || i.sensor)} · ${this._escape(text[i.mode] || i.mode)}</p>`).join("")}
+          </details>` : ""}
         ${this._renderSensors(entity, text)}
       </ha-card>
     `;
@@ -523,7 +567,16 @@ class AlarmePersonnaliseeCard extends HTMLElement {
       this.dispatchEvent(event);
     });
 
-    this.shadowRoot.querySelector("#pin")?.addEventListener("input", (event) => {
+    this._tick();
+    const input = this.shadowRoot.querySelector("#pin");
+    if (input) {
+      input.value = this._pin;
+      if (cursor) {
+        input.focus({preventScroll: true});
+        input.setSelectionRange(...cursor);
+      }
+    }
+    input?.addEventListener("input", (event) => {
       this._pin = event.target.value;
     });
 
@@ -537,11 +590,9 @@ class AlarmePersonnaliseeCard extends HTMLElement {
   async _callAlarmService(service) {
     const data = { entity_id: this._config.entity };
     if (this._pin) data.code = this._pin;
+    this._clearPin();
     try {
       await this._hass.callService("alarm_control_panel", service, data);
-      this._pin = "";
-      const input = this.shadowRoot.querySelector("#pin");
-      if (input) input.value = "";
     } catch (error) {
       console.error(error);
       alert(`${this._translations().serviceError}: ${error.message || error}`);

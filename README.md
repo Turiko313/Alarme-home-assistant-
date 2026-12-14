@@ -1,6 +1,6 @@
 # Alarme Personnalisée pour Home Assistant
 
-[![hacs_badge](https://img.shields.io/badge/HACS-Default-orange.svg)](https://github.com/hacs/integration)
+[Dernière version publiée](https://github.com/Turiko313/Alarme-home-assistant-/releases/latest)
 
 Ce composant personnalisé pour Home Assistant vous permet de créer une alarme de sécurité flexible et configurable avec des entités dédiées pour un contrôle total.
 
@@ -23,18 +23,15 @@ Ce composant personnalisé pour Home Assistant vous permet de créer une alarme 
 -   **Surveillance de disponibilité :** Une alerte Repairs apparaît si une zone ou un lecteur de badge est absent, inconnu ou indisponible.
 -   **Armement avec zone ouverte :** L'alarme s'arme quand même, signale les zones ouvertes ou inconnues et les réintègre automatiquement après leur fermeture.
 -   **Événements personnalisés :** Événements pour les déclenchements et les désarmements d'urgence.
--   **Compatibilité HACS :** Installation et mises à jour faciles via le [Home Assistant Community Store (HACS)](https://hacs.xyz/).
+-   **Journal d’incidents** — Les dix derniers déclenchements confirmés sont disponibles sur le panneau et dans la carte fournie.
 
 ## Installation
 
-### Via HACS (Recommandé)
+### Via Marketplace
 
-1.  Assurez-vous d'avoir [HACS](https://hacs.xyz/) installé.
-2.  Allez dans HACS > Intégrations.
-3.  Cliquez sur les trois points en haut à droite et sélectionnez "Référentiels personnalisés".
-4.  Entrez l'URL de ce dépôt dans le champ "Dépôt" et sélectionnez "Intégration" dans la catégorie. Cliquez sur "Ajouter".
-5.  Le composant "Alarme Personnalisée" devrait maintenant apparaître. Cliquez sur "Installer".
-6.  Redémarrez Home Assistant.
+1. Dans Marketplace, rechercher **Alarme Personnalisée** parmi les intégrations.
+2. Si nécessaire, ajouter le dépôt personnalisé `https://github.com/Turiko313/Alarme-home-assistant-` dans la catégorie Intégration.
+3. Installer la version souhaitée et redémarrer Home Assistant à un moment adapté.
 
 ### Manuelle
 
@@ -138,7 +135,7 @@ L'intégration fournit désormais sa propre carte moderne, sans dépendance à `
 
 Dans **Paramètres > Tableaux de bord > Ressources**, ajoutez :
 
-- URL : `/alarme_personnalisee/alarme-personnalisee-card.js?v=1.7.0`
+- URL : `/alarme_personnalisee/alarme-personnalisee-card.js?v=1.8.0`
 - Type : **Module JavaScript**
 
 Rechargez ensuite complètement le navigateur. Lors d'une future mise à jour, adaptez le numéro après `?v=` pour éviter de conserver une ancienne version en cache.
@@ -166,10 +163,13 @@ Elle fournit :
 
 ### Attributs
 
--   `supported_features_list`: Une liste des modes d'armement pris en charge (par exemple, `["ARM_HOME", "ARM_AWAY", "ARM_VACATION"]`). Utile pour les automatisations ou les cartes Lovelace dynamiques.
+-   `transition_end` indique l’échéance de la temporisation active en UTC.
+-   `incidents` contient au plus dix déclenchements confirmés, du plus récent au plus ancien. Chaque entrée inclut `at`, `sensor`, `name`, `mode`, puis `end` et `resolution` après clôture. Les résolutions possibles sont `rearmed`, `timeout`, `interrupted`, `badge`, `user`, `automation` et `service`. L’origine est indicative, selon le contexte transmis par Home Assistant. Un appel lié à une automatisation ne permet pas d’identifier la personne qui l’a lancé.
+-   `last_interruption` indique l’état transitoire interrompu et la date de sa restauration. La reprise conserve le mode armé connu sans relancer la sirène.
+-   Le journal est restauré avec le dernier état disponible dans Home Assistant. Il ne contient ni code, ni identifiant de badge, ni identifiant d’utilisateur. Les noms des zones sont visibles aux utilisateurs ayant accès au panneau. Réinitialiser le compteur ne supprime pas le journal. Les anciens incidents ne sont pas importés.
 -   `triggered_count`: Nombre total de fois que l'alarme a été déclenchée.
--   `last_triggered_by`: ID du dernier capteur ayant déclenché l'alarme.
--   `triggered_by_name`: Nom convivial du dernier capteur ayant déclenché l'alarme.
+-   `triggered_by` indique le capteur à l’origine du délai d’entrée ou de l’incident en cours.
+-   `triggered_by_name` donne le nom de ce capteur. Le capteur de diagnostic conserve la dernière cause confirmée après désarmement.
 -   `last_changed_at`: Horodatage ISO du dernier changement d'état.
 -   `last_armed_state`: Dernier état d'armement avant désarmement.
 -   `monitored_sensors`: Liste des capteurs surveillés par mode (away, home, vacation).

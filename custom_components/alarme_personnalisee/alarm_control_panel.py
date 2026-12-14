@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components.alarm_control_panel import (
@@ -136,6 +136,9 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
         self._last_triggered_by_name: str | None = None
         self._last_changed_at: datetime | None = None
         self._triggered_count = 0
+        self._incidents: list[dict[str, str]] = []
+        self._last_interruption: dict[str, str] | None = None
+        self._transition_end: datetime | None = None
         self._unsub_sensor_listener: CALLBACK_TYPE | None = None
         self._unsub_badge_listener: CALLBACK_TYPE | None = None
         self._unsub_tag_listener: CALLBACK_TYPE | None = None
@@ -185,7 +188,9 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
     @property
     def last_triggered_by(self) -> str | None:
         """Return the entity that most recently triggered the alarm."""
-        return self._last_triggered_by
+        return self._last_triggered_by or (
+            self._incidents[0].get("sensor") if self._incidents else None
+        )
 
     @property
     def last_triggered_by_name(self) -> str | None:
@@ -193,10 +198,18 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
         if self._last_triggered_by_name is not None:
             return self._last_triggered_by_name
         if self._last_triggered_by is None:
-            return None
+            return self.last_incident_name
         if state := self.hass.states.get(self._last_triggered_by):
             return state.name
         return self._last_triggered_by
+
+    @property
+    def last_incident_name(self) -> str | None:
+        """Return the source of the last confirmed incident, never a pending entry."""
+        if not self._incidents:
+            return None
+        latest = self._incidents[0]
+        return latest.get("name") or latest.get("sensor")
 
     @property
     def last_changed_at(self) -> datetime | None:
@@ -223,6 +236,12 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
             attributes[ATTR_LAST_CHANGED_AT] = self._last_changed_at.isoformat()
         if self._last_armed_state:
             attributes[ATTR_LAST_ARMED_STATE] = self._last_armed_state
+        if self._incidents:
+            attributes["incidents"] = [dict(item) for item in self._incidents]
+        if self._last_interruption:
+            attributes["last_interruption"] = self._last_interruption.copy()
+        if self._transition_end:
+            attributes["transition_end"] = self._transition_end.isoformat()
         return attributes
 
     @callback
@@ -391,11 +410,44 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
         else:
             self._attr_alarm_state = AlarmControlPanelState.DISARMED
 
-        self._last_triggered_by = last_state.attributes.get(ATTR_TRIGGERED_BY)
-        self._last_triggered_by_name = last_state.attributes.get(ATTR_TRIGGERED_BY_NAME)
+        previous = last_state.attributes.get("incidents")
+        if isinstance(previous, list):
+            fields = ("at", "sensor", "name", "mode", "end", "resolution")
+            self._incidents = [
+                {
+                    key: item[key][:255]
+                    for key in fields
+                    if isinstance(item.get(key), str)
+                }
+                for item in previous[:10]
+                if isinstance(item, dict) and isinstance(item.get("at"), str)
+            ]
+        interruption = last_state.attributes.get("last_interruption")
+        if isinstance(interruption, dict) and all(
+            isinstance(interruption.get(k), str) for k in ("at", "state")
+        ):
+            self._last_interruption = {k: interruption[k][:64] for k in ("at", "state")}
+        if restored_state in {
+            AlarmControlPanelState.ARMING,
+            AlarmControlPanelState.PENDING,
+            AlarmControlPanelState.TRIGGERED,
+        }:
+            resumed = dt_util.utcnow()
+            self._last_interruption = {
+                "at": resumed.isoformat(),
+                "state": restored_state.value,
+            }
+            if restored_state == AlarmControlPanelState.TRIGGERED:
+                self._end_incident("interrupted", resumed)
         restored_changed_at = last_state.attributes.get(ATTR_LAST_CHANGED_AT)
         if isinstance(restored_changed_at, str):
             self._last_changed_at = dt_util.parse_datetime(restored_changed_at)
+
+    @callback
+    def _end_incident(self, resolution: str, now: datetime) -> None:
+        """Close the current incident once without logging personal identifiers."""
+        if self._incidents and "end" not in self._incidents[0]:
+            self._incidents[0].update(end=now.isoformat(), resolution=resolution)
 
     @callback
     def _schedule_startup_check(self, hass: HomeAssistant) -> None:
@@ -565,6 +617,7 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
     @callback
     def _cancel_timer(self) -> None:
         """Cancel the active transition timer."""
+        self._transition_end = None
         if self._timer_handle:
             self._timer_handle()
             self._timer_handle = None
@@ -639,7 +692,9 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
                 "timestamp": timestamp.isoformat(),
             },
         )
-        self.hass.async_create_task(self._perform_disarm(validation=(True, False)))
+        self.hass.async_create_task(
+            self._perform_disarm(validation=(True, False), source="badge")
+        )
 
     @callback
     def _tag_scanned(self, event: Event) -> None:
@@ -675,7 +730,9 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
                 "timestamp": timestamp.isoformat(),
             },
         )
-        self.hass.async_create_task(self._perform_disarm(validation=(True, False)))
+        self.hass.async_create_task(
+            self._perform_disarm(validation=(True, False), source="badge")
+        )
 
     @callback
     def _sensor_state_changed(self, event: Event) -> None:
@@ -713,7 +770,9 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
             self._write_state()
             return
 
-        if new_state.state != STATE_ON:
+        if new_state.state != STATE_ON or (
+            old_state is not None and old_state.state == STATE_ON
+        ):
             return
 
         if current_state == AlarmControlPanelState.ARMING:
@@ -729,6 +788,9 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
         )
         self._attr_alarm_state = AlarmControlPanelState.PENDING
         self._last_changed_at = dt_util.utcnow()
+        self._transition_end = self._last_changed_at + timedelta(
+            seconds=self._delay_time
+        )
         self._write_state()
         self._timer_handle = async_call_later(
             self.hass, self._delay_time, self._trigger_alarm
@@ -743,6 +805,19 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
         self._attr_alarm_state = AlarmControlPanelState.TRIGGERED
         self._triggered_count += 1
         self._last_changed_at = dt_util.utcnow()
+        self._transition_end = self._last_changed_at + timedelta(
+            seconds=self._trigger_time
+        )
+        self._incidents.insert(
+            0,
+            {
+                "at": self._last_changed_at.isoformat(),
+                "name": (self.last_triggered_by_name or "")[:255],
+                "sensor": self._last_triggered_by or "",
+                "mode": self._last_armed_state.value if self._last_armed_state else "",
+            },
+        )
+        del self._incidents[10:]
         self._write_state()
         self._create_trigger_notification()
         self.hass.bus.async_fire(
@@ -791,9 +866,16 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
         self._timer_handle = None
         if self.alarm_state != AlarmControlPanelState.TRIGGERED:
             return
+        self._transition_end = None
+        self._last_triggered_by = self._last_triggered_by_name = None
         if self._rearm_after_trigger and self._last_armed_state:
+            self._end_incident("rearmed", dt_util.utcnow())
             self._attr_alarm_state = self._last_armed_state
+            self._set_bypassed_sensors(
+                self._problematic_sensors_for_mode(self.alarm_state)
+            )
         else:
+            self._end_incident("timeout", dt_util.utcnow())
             self._attr_alarm_state = AlarmControlPanelState.DISARMED
             self._set_bypassed_sensors(set())
             self.hass.bus.async_fire(
@@ -806,7 +888,14 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
     async def async_alarm_disarm(self, code: str | None = None) -> None:
         """Disarm the alarm."""
         self._startup_state_touched = True
-        await self._perform_disarm(code)
+        context = self._context
+        source = "service"
+        if context is not None:
+            if context.parent_id:
+                source = "automation"
+            elif context.user_id:
+                source = "user"
+        await self._perform_disarm(code, source=source)
 
     def _validate_disarm_code(self, code: str | None) -> tuple[bool, bool]:
         """Return whether a code is valid and whether it is the emergency code."""
@@ -821,6 +910,7 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
         self,
         code: str | None = None,
         validation: tuple[bool, bool] | None = None,
+        source: str = "service",
     ) -> None:
         """Perform a validated disarm."""
         if self.alarm_state == AlarmControlPanelState.DISARMED:
@@ -832,6 +922,8 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
             return
 
         previous_state = self.alarm_state
+        if previous_state == AlarmControlPanelState.TRIGGERED:
+            self._end_incident(source, dt_util.utcnow())
         self._cancel_timer()
         self._attr_alarm_state = AlarmControlPanelState.DISARMED
         self._last_triggered_by = None
@@ -863,7 +955,14 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
             self.alarm_state == AlarmControlPanelState.ARMED_HOME
             and state == AlarmControlPanelState.ARMED_AWAY
         )
-        if self.alarm_state != AlarmControlPanelState.DISARMED and not promote_to_away:
+        update_target = (
+            self.alarm_state == AlarmControlPanelState.ARMING
+            and self._last_armed_state == AlarmControlPanelState.ARMED_HOME
+            and state == AlarmControlPanelState.ARMED_AWAY
+        )
+        if self.alarm_state != AlarmControlPanelState.DISARMED and not (
+            promote_to_away or update_target
+        ):
             _LOGGER.warning("Cannot arm from state %s", self.alarm_state)
             return
         if (
@@ -874,6 +973,12 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
             _LOGGER.warning("Invalid or missing code for arming")
             return
 
+        if update_target:
+            # Preserve the pending exit deadline and publish only the final mode.
+            self._last_armed_state = state
+            self._set_bypassed_sensors(self._problematic_sensors_for_mode(state))
+            self._write_state()
+            return
         self._cancel_timer()
         self._last_armed_state = state
         if promote_to_away:
@@ -883,6 +988,9 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
             return
         self._attr_alarm_state = AlarmControlPanelState.ARMING
         self._last_changed_at = dt_util.utcnow()
+        self._transition_end = self._last_changed_at + timedelta(
+            seconds=self._arming_time
+        )
         self._set_bypassed_sensors(self._problematic_sensors_for_mode(state))
         self._write_state()
         self._timer_handle = async_call_later(
@@ -904,6 +1012,7 @@ class AlarmePersonnaliseeEntity(AlarmControlPanelEntity, RestoreEntity):
     @callback
     def _publish_armed(self) -> None:
         """Publish the confirmed armed mode once."""
+        self._transition_end = None
         self._last_changed_at = dt_util.utcnow()
         self._write_state()
         self.hass.bus.async_fire(

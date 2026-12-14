@@ -758,3 +758,100 @@ async def test_reset_service_rejects_invalid_targets(hass: HomeAssistant) -> Non
             {ATTR_ENTITY_ID: entity_id},
             blocking=True,
         )
+
+
+async def test_change_target_preserves_deadline_and_authorization(
+    hass: HomeAssistant,
+) -> None:
+    """A second departure can upgrade an exit already in progress."""
+    entry, entity_id = await _setup_alarm(
+        hass, {CONF_REQUIRE_ARM_CODE: True, CONF_CODE: "1234"}
+    )
+    alarm = entry.runtime_data.alarm
+    assert alarm is not None
+    events = async_capture_events(hass, EVENT_ALARM_ARMED)
+    await alarm.async_alarm_arm_home("1234")
+    before = hass.states.get(entity_id).attributes["transition_end"]
+    handle = alarm._timer_handle
+    await alarm.async_alarm_arm_away()
+    assert hass.states.get(entity_id).attributes["last_armed_state"] == "armed_home"
+    await alarm.async_alarm_arm_away("1234")
+    assert alarm._timer_handle is handle
+    assert hass.states.get(entity_id).attributes["transition_end"] == before
+    assert hass.states.get(entity_id).state == "arming"
+    _finish_arming(entry)
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == "armed_away"
+    assert "transition_end" not in hass.states.get(entity_id).attributes
+    assert [event.data["state"] for event in events] == ["armed_away"]
+
+
+async def test_incident_rearm_and_attribute_changes(hass: HomeAssistant) -> None:
+    """Rearming, metadata refresh and cancelled entry are distinct events."""
+    hass.states.async_set(FRONT_DOOR, STATE_OFF)
+    entry, panel = await _setup_alarm(
+        hass, {CONF_AWAY_SENSORS: [FRONT_DOOR], CONF_REARM_AFTER_TRIGGER: True}
+    )
+    alarm = entry.runtime_data.alarm
+    assert alarm is not None
+    await _arm_away(hass, panel)
+    _finish_arming(entry)
+    hass.states.async_set(FRONT_DOOR, STATE_ON)
+    await hass.async_block_till_done()
+    assert not alarm.last_incident_name
+    assert "transition_end" in hass.states.get(panel).attributes
+    alarm._trigger_alarm(dt_util.utcnow())
+    assert alarm.last_incident_name
+    alarm._post_trigger_action(dt_util.utcnow())
+    assert hass.states.get(panel).attributes["incidents"][0]["resolution"] == "rearmed"
+    assert hass.states.get(panel).attributes[ATTR_BYPASSED_SENSORS] == [FRONT_DOOR]
+    hass.states.async_set(FRONT_DOOR, STATE_ON, {"friendly_name": "Updated"})
+    await hass.async_block_till_done()
+    assert hass.states.get(panel).state == "armed_away"
+    hass.states.async_set(FRONT_DOOR, STATE_OFF)
+    await hass.async_block_till_done()
+    assert not hass.states.get(panel).attributes[ATTR_BYPASSED_SENSORS]
+    hass.states.async_set(FRONT_DOOR, STATE_ON)
+    await hass.async_block_till_done()
+    assert hass.states.get(panel).state == "pending"
+    await alarm.async_alarm_disarm()
+    assert len(hass.states.get(panel).attributes["incidents"]) == 1
+    assert alarm.last_triggered_by == FRONT_DOOR
+    assert "transition_end" not in hass.states.get(panel).attributes
+
+
+async def test_incident_history_is_bounded_and_survives_restart(
+    hass: HomeAssistant,
+) -> None:
+    """The journal contains no credential and interrupted alerts remain visible."""
+    hass.states.async_set(FRONT_DOOR, STATE_OFF)
+    entry, panel = await _setup_alarm(hass, {CONF_AWAY_SENSORS: [FRONT_DOOR]})
+    alarm = entry.runtime_data.alarm
+    assert alarm is not None
+    for i in range(11):
+        await _arm_away(hass, panel)
+        _finish_arming(entry)
+        hass.states.async_set(FRONT_DOOR, STATE_ON, {"friendly_name": f"Door {i}"})
+        await hass.async_block_till_done()
+        alarm._trigger_alarm(dt_util.utcnow())
+        if i < 10:
+            await alarm.async_alarm_disarm()
+            hass.states.async_set(FRONT_DOOR, STATE_OFF)
+            await hass.async_block_till_done()
+    current = hass.states.get(panel)
+    history = current.attributes["incidents"]
+    assert len(history) == 10
+    assert history[0]["name"] == "Door 10"
+    assert history[-1]["name"] == "Door 1"
+    assert history[1]["resolution"] == "service"
+    assert set(history[1]) == {"at", "mode", "sensor", "name", "end", "resolution"}
+    await hass.config_entries.async_unload(entry.entry_id)
+    mock_restore_cache(hass, [current])
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    restored = hass.states.get(panel)
+    assert restored.state == "armed_away"
+    assert restored.attributes["incidents"][0]["resolution"] == "interrupted"
+    assert restored.attributes["last_interruption"]["state"] == "triggered"
+    assert "transition_end" not in restored.attributes
+    assert restored.attributes["triggered_count"] == 11
