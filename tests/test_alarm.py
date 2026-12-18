@@ -855,3 +855,19 @@ async def test_incident_history_is_bounded_and_survives_restart(
     assert restored.attributes["last_interruption"]["state"] == "triggered"
     assert "transition_end" not in restored.attributes
     assert restored.attributes["triggered_count"] == 11
+
+
+async def test_repeated_invalid_mode_changes(hass: HomeAssistant) -> None:
+    """Repeated rejected mode changes must leave the alarm armed."""
+    entry, _ = await _setup_alarm(
+        hass, {CONF_REQUIRE_ARM_CODE: True, CONF_CODE: "1234"}
+    )
+    alarm = entry.runtime_data.alarm
+    assert alarm is not None
+    await alarm.async_alarm_arm_home("1234")
+    _finish_arming(entry)
+    for code in ("0000", "", None, "9999"):
+        await alarm.async_alarm_arm_away(code)
+        assert alarm.alarm_state == AlarmControlPanelState.ARMED_HOME
+    await alarm.async_alarm_arm_away("1234")
+    assert alarm.alarm_state == AlarmControlPanelState.ARMED_AWAY
